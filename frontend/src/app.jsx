@@ -12,6 +12,8 @@ function apiHeaders() {
   const h = { 'Content-Type': 'application/json' };
   const pid = localStorage.getItem('pokerParticipantId');
   if (pid) h['x-participant-id'] = pid;
+  const teamCode = localStorage.getItem('pokerTeamCode');
+  if (teamCode) h['x-team-code'] = teamCode;
   return h;
 }
 
@@ -31,6 +33,13 @@ async function handleResponse(res) {
 }
 
 const api = {
+  validateTeam: (code) =>
+    fetch(`${API_BASE}/api/team/validate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code }),
+    }).then(handleResponse),
+
   join: (name, role) =>
     fetch(`${API_BASE}/api/join`, {
       method: 'POST',
@@ -127,10 +136,68 @@ function jiraUrlFor(storyTitle) {
 }
 
 // ---------------------------------------------------------------------------
+// Team gate — code entry that scopes the session to a team's room
+// ---------------------------------------------------------------------------
+
+function TeamGate({ onValidated }) {
+  const [code, setCode] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!code.trim()) {
+      setError('Enter your team code to continue.');
+      return;
+    }
+    setError('');
+    setBusy(true);
+    try {
+      const res = await api.validateTeam(code.trim());
+      onValidated(res.teamCode, res.teamName);
+    } catch (err) {
+      setError(err.message || 'Unknown team code.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="lobby">
+      <form className="lobby-card" onSubmit={submit}>
+        <div className="lobby-suits">♠ ♥ ♦ ♣</div>
+        <h1>Sprint Poker</h1>
+        <p className="tagline">Enter your team code</p>
+
+        <div className="field">
+          <label htmlFor="team-code">Team code</label>
+          <input
+            id="team-code"
+            type="text"
+            placeholder="e.g. 404"
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            maxLength={10}
+            autoFocus
+            style={{ textTransform: 'uppercase' }}
+          />
+        </div>
+
+        <button className="primary-btn" type="submit" disabled={busy}>
+          {busy ? 'Checking…' : 'Enter'}
+        </button>
+
+        {error && <div className="lobby-error">{error}</div>}
+      </form>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Lobby — name + role entry
 // ---------------------------------------------------------------------------
 
-function Lobby({ onJoin }) {
+function Lobby({ onJoin, teamName }) {
   const [name, setName] = useState('');
   const [role, setRole] = useState('developer');
   const [error, setError] = useState('');
@@ -158,7 +225,7 @@ function Lobby({ onJoin }) {
       <form className="lobby-card" onSubmit={submit}>
         <div className="lobby-suits">♠ ♥ ♦ ♣</div>
         <h1>Sprint Poker</h1>
-        <p className="tagline">Team 404s · Estimation Table</p>
+        <p className="tagline">{teamName || 'Team'} · Estimation Table</p>
 
         <div className="field">
           <label htmlFor="name">Your name</label>
@@ -474,7 +541,7 @@ function TableArea({ state, me, onOpenVote, onCastVote, onReveal, onResetVote, o
           {vote.revealed && (
             <React.Fragment>
               <button className="secondary" onClick={onResetVote}>Re-vote</button>
-              <button className="secondary" onClick={onCloseVote}>Close</button>
+              <button className="secondary" onClick={onCloseVote}>Agree &amp; close</button>
             </React.Fragment>
           )}
         </div>
@@ -491,7 +558,7 @@ function TableArea({ state, me, onOpenVote, onCastVote, onReveal, onResetVote, o
 // Top bar
 // ---------------------------------------------------------------------------
 
-function TopBar({ me, onLeave }) {
+function TopBar({ me, team, onLeave }) {
   return (
     <header className="topbar">
       <div className="brand">
@@ -499,7 +566,7 @@ function TopBar({ me, onLeave }) {
         <div>
           <h1>Sprint Poker</h1>
         </div>
-        <span className="sub">Team 404s</span>
+        <span className="sub">{team?.name || ''}</span>
       </div>
       <div className="who-am-i">
         <span className="name">{me.name}</span>
@@ -515,15 +582,22 @@ function TopBar({ me, onLeave }) {
 // ---------------------------------------------------------------------------
 
 function App() {
+  const [team, setTeam] = useState(null); // { code, name } | null
   const [me, setMe] = useState(null);
   const [state, setState] = useState(null);
   const [online, setOnline] = useState(true);
   const versionRef = useRef(0);
   const pollRef = useRef(null);
 
-  // Restore session if we have a saved participant id and the room still
+  // Restore team + session if we have saved values and the room still
   // knows about us.
   useEffect(() => {
+    const savedTeamCode = localStorage.getItem('pokerTeamCode');
+    const savedTeamName = localStorage.getItem('pokerTeamName');
+    if (!savedTeamCode) return;
+
+    setTeam({ code: savedTeamCode, name: savedTeamName || '' });
+
     const savedId = localStorage.getItem('pokerParticipantId');
     const savedMe = localStorage.getItem('pokerMe');
     if (savedId && savedMe) {
@@ -565,6 +639,12 @@ function App() {
     return () => clearInterval(pollRef.current);
   }, [me, poll]);
 
+  const handleTeamValidated = (teamCode, teamName) => {
+    localStorage.setItem('pokerTeamCode', teamCode);
+    localStorage.setItem('pokerTeamName', teamName);
+    setTeam({ code: teamCode, name: teamName });
+  };
+
   const handleJoin = async (name, role) => {
     const res = await api.join(name, role);
     localStorage.setItem('pokerParticipantId', res.participantId);
@@ -583,8 +663,11 @@ function App() {
     }
     localStorage.removeItem('pokerParticipantId');
     localStorage.removeItem('pokerMe');
+    localStorage.removeItem('pokerTeamCode');
+    localStorage.removeItem('pokerTeamName');
     setMe(null);
     setState(null);
+    setTeam(null);
     clearInterval(pollRef.current);
   };
 
@@ -603,11 +686,20 @@ function App() {
     }
   };
 
+  if (!team) {
+    return (
+      <React.Fragment>
+        <div className="felt-texture" />
+        <TeamGate onValidated={handleTeamValidated} />
+      </React.Fragment>
+    );
+  }
+
   if (!me) {
     return (
       <React.Fragment>
         <div className="felt-texture" />
-        <Lobby onJoin={handleJoin} />
+        <Lobby onJoin={handleJoin} teamName={team.name} />
       </React.Fragment>
     );
   }
@@ -629,7 +721,7 @@ function App() {
     <React.Fragment>
       <div className="felt-texture" />
       <div className="app-shell">
-        <TopBar me={me} onLeave={handleLeave} />
+        <TopBar me={me} team={team} onLeave={handleLeave} />
         <div className="main-area">
           <Sidebar
             state={state}

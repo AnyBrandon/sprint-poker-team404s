@@ -10,40 +10,66 @@ app.use(express.json());
 const PORT = process.env.PORT || 3001;
 
 // ---------------------------------------------------------------------------
-// In-memory state. Single shared session ("the room"). Good enough for a
-// short-lived weekly poker planning meeting — no DB required.
+// In-memory state, scoped per team. Each team gets its own independent
+// "room" (participants, backlog, active vote) so multiple teams can run
+// poker planning at the same time without interfering with each other.
+// Good enough for short-lived weekly ceremonies — no DB required.
 // ---------------------------------------------------------------------------
 
 const VOTE_DECK = ['0', '1', '2', '3', '5', '8', '13', '21', '?', '☕'];
 const PARTICIPANT_TIMEOUT_MS = 1000 * 60 * 30; // 30 min of inactivity -> drop
 
-/** @type {Map<string, {id: string, name: string, role: 'developer'|'po', lastSeen: number}>} */
-const participants = new Map();
+// Valid team codes -> display name. Add more teams here as needed.
+const TEAMS = {
+  '404': 'Team 404s',
+  REN: 'Team Renegades',
+};
 
-/** @type {Array<{id: string, title: string, description: string, finalEstimate: string|null}>} */
-let stories = [];
-
-/**
- * activeVote: null when no story is being voted on, otherwise:
- * {
- *   storyId: string,
- *   votes: Map<participantId, string>,   // hidden until revealed
- *   revealed: boolean,
- * }
- */
-let activeVote = null;
-
-let stateVersion = 0;
-function bump() {
-  stateVersion += 1;
+function normalizeTeamCode(code) {
+  if (!code || typeof code !== 'string') return null;
+  const upper = code.trim().toUpperCase();
+  return TEAMS[upper] ? upper : null;
 }
 
-function pruneStaleParticipants() {
+/**
+ * Creates a fresh, empty room for a team.
+ *
+ * @returns {{
+ *   participants: Map<string, {id: string, name: string, role: 'developer'|'po', lastSeen: number}>,
+ *   stories: Array<{id: string, title: string, description: string, finalEstimate: string|null}>,
+ *   activeVote: null | { storyId: string, votes: Map<string, string>, revealed: boolean },
+ *   stateVersion: number,
+ * }}
+ */
+function createRoom() {
+  return {
+    participants: new Map(),
+    stories: [],
+    activeVote: null,
+    stateVersion: 0,
+  };
+}
+
+/** @type {Map<string, ReturnType<typeof createRoom>>} */
+const rooms = new Map();
+
+function getRoom(teamCode) {
+  if (!rooms.has(teamCode)) {
+    rooms.set(teamCode, createRoom());
+  }
+  return rooms.get(teamCode);
+}
+
+function bump(room) {
+  room.stateVersion += 1;
+}
+
+function pruneStaleParticipants(room) {
   const now = Date.now();
-  for (const [id, p] of participants) {
+  for (const [id, p] of room.participants) {
     if (now - p.lastSeen > PARTICIPANT_TIMEOUT_MS) {
-      participants.delete(id);
-      if (activeVote) activeVote.votes.delete(id);
+      room.participants.delete(id);
+      if (room.activeVote) room.activeVote.votes.delete(id);
     }
   }
 }
@@ -57,42 +83,42 @@ function publicStory(s) {
 }
 
 /**
- * Builds the snapshot sent to every client. Votes are hidden (only "has
- * voted" booleans) until activeVote.revealed is true.
+ * Builds the snapshot sent to every client for a given room. Votes are
+ * hidden (only "has voted" booleans) until activeVote.revealed is true.
  */
-function buildState() {
-  pruneStaleParticipants();
+function buildState(room) {
+  pruneStaleParticipants(room);
 
   let vote = null;
-  if (activeVote) {
-    const story = stories.find((s) => s.id === activeVote.storyId);
+  if (room.activeVote) {
+    const story = room.stories.find((s) => s.id === room.activeVote.storyId);
     const votesOut = {};
-    for (const p of participants.values()) {
+    for (const p of room.participants.values()) {
       if (p.role !== 'developer') continue;
-      if (activeVote.revealed) {
-        votesOut[p.id] = activeVote.votes.get(p.id) ?? null;
+      if (room.activeVote.revealed) {
+        votesOut[p.id] = room.activeVote.votes.get(p.id) ?? null;
       } else {
-        votesOut[p.id] = activeVote.votes.has(p.id) ? 'hidden' : null;
+        votesOut[p.id] = room.activeVote.votes.has(p.id) ? 'hidden' : null;
       }
     }
 
-    const developerIds = [...participants.values()].filter((p) => p.role === 'developer').map((p) => p.id);
-    const votedCount = developerIds.filter((id) => activeVote.votes.has(id)).length;
+    const developerIds = [...room.participants.values()].filter((p) => p.role === 'developer').map((p) => p.id);
+    const votedCount = developerIds.filter((id) => room.activeVote.votes.has(id)).length;
 
     vote = {
-      storyId: activeVote.storyId,
+      storyId: room.activeVote.storyId,
       story: story ? publicStory(story) : null,
       votes: votesOut,
-      revealed: activeVote.revealed,
+      revealed: room.activeVote.revealed,
       votedCount,
       totalDevelopers: developerIds.length,
     };
   }
 
   return {
-    version: stateVersion,
-    participants: [...participants.values()].map(publicParticipant),
-    stories: stories.map(publicStory),
+    version: room.stateVersion,
+    participants: [...room.participants.values()].map(publicParticipant),
+    stories: room.stories.map(publicStory),
     activeVote: vote,
     deck: VOTE_DECK,
   };
@@ -102,14 +128,27 @@ function buildState() {
 // Helpers
 // ---------------------------------------------------------------------------
 
-function getParticipant(req) {
-  const id = req.header('x-participant-id');
-  if (!id) return null;
-  return participants.get(id) || null;
+/**
+ * Resolves the room for this request from the x-team-code header.
+ * Responds with 400 and returns null if the header is missing/invalid.
+ */
+function requireRoom(req, res) {
+  const teamCode = normalizeTeamCode(req.header('x-team-code'));
+  if (!teamCode) {
+    res.status(400).json({ error: 'Missing or invalid team code.' });
+    return null;
+  }
+  return getRoom(teamCode);
 }
 
-function requirePO(req, res) {
-  const p = getParticipant(req);
+function getParticipant(room, req) {
+  const id = req.header('x-participant-id');
+  if (!id) return null;
+  return room.participants.get(id) || null;
+}
+
+function requirePO(room, req, res) {
+  const p = getParticipant(room, req);
   if (!p || p.role !== 'po') {
     res.status(403).json({ error: 'Only the Product Owner can do this.' });
     return null;
@@ -121,8 +160,21 @@ function requirePO(req, res) {
 // Routes
 // ---------------------------------------------------------------------------
 
-// Join the room
+// Validate a team code before showing the name/role lobby.
+app.post('/api/team/validate', (req, res) => {
+  const { code } = req.body || {};
+  const teamCode = normalizeTeamCode(code);
+  if (!teamCode) {
+    return res.status(400).json({ error: 'Unknown team code.' });
+  }
+  res.json({ teamCode, teamName: TEAMS[teamCode] });
+});
+
+// Join a team's room
 app.post('/api/join', (req, res) => {
+  const room = requireRoom(req, res);
+  if (!room) return;
+
   const { name, role } = req.body || {};
   if (!name || typeof name !== 'string' || !name.trim()) {
     return res.status(400).json({ error: 'Name is required.' });
@@ -132,44 +184,53 @@ app.post('/api/join', (req, res) => {
   }
 
   const id = randomUUID();
-  participants.set(id, {
+  room.participants.set(id, {
     id,
     name: name.trim().slice(0, 40),
     role,
     lastSeen: Date.now(),
   });
-  bump();
+  bump(room);
 
-  res.json({ participantId: id, state: buildState() });
+  res.json({ participantId: id, state: buildState(room) });
 });
 
 // Leave the room
 app.post('/api/leave', (req, res) => {
-  const p = getParticipant(req);
+  const room = requireRoom(req, res);
+  if (!room) return;
+
+  const p = getParticipant(room, req);
   if (p) {
-    participants.delete(p.id);
-    if (activeVote) activeVote.votes.delete(p.id);
-    bump();
+    room.participants.delete(p.id);
+    if (room.activeVote) room.activeVote.votes.delete(p.id);
+    bump(room);
   }
   res.json({ ok: true });
 });
 
 // Poll for current state. Also acts as a heartbeat.
 app.get('/api/state', (req, res) => {
-  const p = getParticipant(req);
+  const room = requireRoom(req, res);
+  if (!room) return;
+
+  const p = getParticipant(room, req);
   if (p) p.lastSeen = Date.now();
 
   const since = Number(req.query.since || 0);
-  if (Number.isFinite(since) && since === stateVersion) {
-    pruneStaleParticipants();
+  if (Number.isFinite(since) && since === room.stateVersion) {
+    pruneStaleParticipants(room);
     return res.status(204).end();
   }
-  res.json(buildState());
+  res.json(buildState(room));
 });
 
 // PO: add a story to the backlog
 app.post('/api/stories', (req, res) => {
-  const po = requirePO(req, res);
+  const room = requireRoom(req, res);
+  if (!room) return;
+
+  const po = requirePO(room, req, res);
   if (!po) return;
 
   const { title, description } = req.body || {};
@@ -177,111 +238,132 @@ app.post('/api/stories', (req, res) => {
     return res.status(400).json({ error: 'Story title is required.' });
   }
 
-  stories.push({
+  room.stories.push({
     id: randomUUID(),
     title: title.trim().slice(0, 200),
     description: (description || '').trim().slice(0, 1000),
     finalEstimate: null,
   });
-  bump();
-  res.json(buildState());
+  bump(room);
+  res.json(buildState(room));
 });
 
 // PO: remove a story (only if not currently being voted on)
 app.delete('/api/stories/:id', (req, res) => {
-  const po = requirePO(req, res);
+  const room = requireRoom(req, res);
+  if (!room) return;
+
+  const po = requirePO(room, req, res);
   if (!po) return;
 
-  if (activeVote && activeVote.storyId === req.params.id) {
+  if (room.activeVote && room.activeVote.storyId === req.params.id) {
     return res.status(400).json({ error: 'Cannot remove a story while voting is active.' });
   }
 
-  stories = stories.filter((s) => s.id !== req.params.id);
-  bump();
-  res.json(buildState());
+  room.stories = room.stories.filter((s) => s.id !== req.params.id);
+  bump(room);
+  res.json(buildState(room));
 });
 
 // PO: open voting on a story
 app.post('/api/vote/open', (req, res) => {
-  const po = requirePO(req, res);
+  const room = requireRoom(req, res);
+  if (!room) return;
+
+  const po = requirePO(room, req, res);
   if (!po) return;
 
   const { storyId } = req.body || {};
-  const story = stories.find((s) => s.id === storyId);
+  const story = room.stories.find((s) => s.id === storyId);
   if (!story) return res.status(404).json({ error: 'Story not found.' });
 
-  activeVote = {
+  room.activeVote = {
     storyId,
     votes: new Map(),
     revealed: false,
   };
-  bump();
-  res.json(buildState());
+  bump(room);
+  res.json(buildState(room));
 });
 
 // Developer: cast (or change) a vote
 app.post('/api/vote/cast', (req, res) => {
-  const p = getParticipant(req);
+  const room = requireRoom(req, res);
+  if (!room) return;
+
+  const p = getParticipant(room, req);
   if (!p) return res.status(401).json({ error: 'Not joined.' });
   if (p.role !== 'developer') return res.status(403).json({ error: 'Only developers vote.' });
-  if (!activeVote) return res.status(400).json({ error: 'No active vote.' });
-  if (activeVote.revealed) return res.status(400).json({ error: 'Voting already revealed.' });
+  if (!room.activeVote) return res.status(400).json({ error: 'No active vote.' });
+  if (room.activeVote.revealed) return res.status(400).json({ error: 'Voting already revealed.' });
 
   const { card } = req.body || {};
   if (!VOTE_DECK.includes(card)) return res.status(400).json({ error: 'Invalid card.' });
 
-  activeVote.votes.set(p.id, card);
-  bump();
-  res.json(buildState());
+  room.activeVote.votes.set(p.id, card);
+  bump(room);
+  res.json(buildState(room));
 });
 
 // PO: reveal votes
 app.post('/api/vote/reveal', (req, res) => {
-  const po = requirePO(req, res);
-  if (!po) return;
-  if (!activeVote) return res.status(400).json({ error: 'No active vote.' });
+  const room = requireRoom(req, res);
+  if (!room) return;
 
-  activeVote.revealed = true;
-  bump();
-  res.json(buildState());
+  const po = requirePO(room, req, res);
+  if (!po) return;
+  if (!room.activeVote) return res.status(400).json({ error: 'No active vote.' });
+
+  room.activeVote.revealed = true;
+  bump(room);
+  res.json(buildState(room));
 });
 
 // PO: reset current vote (re-vote on same story)
 app.post('/api/vote/reset', (req, res) => {
-  const po = requirePO(req, res);
-  if (!po) return;
-  if (!activeVote) return res.status(400).json({ error: 'No active vote.' });
+  const room = requireRoom(req, res);
+  if (!room) return;
 
-  activeVote.votes = new Map();
-  activeVote.revealed = false;
-  bump();
-  res.json(buildState());
+  const po = requirePO(room, req, res);
+  if (!po) return;
+  if (!room.activeVote) return res.status(400).json({ error: 'No active vote.' });
+
+  room.activeVote.votes = new Map();
+  room.activeVote.revealed = false;
+  bump(room);
+  res.json(buildState(room));
 });
 
 // PO: finalize estimate for the story and close voting
 app.post('/api/vote/finalize', (req, res) => {
-  const po = requirePO(req, res);
+  const room = requireRoom(req, res);
+  if (!room) return;
+
+  const po = requirePO(room, req, res);
   if (!po) return;
-  if (!activeVote) return res.status(400).json({ error: 'No active vote.' });
+  if (!room.activeVote) return res.status(400).json({ error: 'No active vote.' });
 
   const { estimate } = req.body || {};
-  const story = stories.find((s) => s.id === activeVote.storyId);
+  const story = room.stories.find((s) => s.id === room.activeVote.storyId);
   if (story) {
     story.finalEstimate = estimate != null ? String(estimate) : null;
   }
-  activeVote = null;
-  bump();
-  res.json(buildState());
+  room.activeVote = null;
+  bump(room);
+  res.json(buildState(room));
 });
 
 // PO: close voting without finalizing
 app.post('/api/vote/close', (req, res) => {
-  const po = requirePO(req, res);
+  const room = requireRoom(req, res);
+  if (!room) return;
+
+  const po = requirePO(room, req, res);
   if (!po) return;
 
-  activeVote = null;
-  bump();
-  res.json(buildState());
+  room.activeVote = null;
+  bump(room);
+  res.json(buildState(room));
 });
 
 app.get('/api/health', (req, res) => res.json({ ok: true }));
