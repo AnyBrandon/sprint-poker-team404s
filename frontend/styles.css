@@ -750,6 +750,11 @@ body {
   border-color: var(--rose);
 }
 
+/* "1/2" reads better slightly smaller than single/double-digit cards */
+.playing-card.fraction {
+  font-size: 18px;
+}
+
 .playing-card.flipping {
   animation: cardFlip 0.55s ease forwards;
 }
@@ -857,6 +862,10 @@ body {
   transform: translateY(-4px);
 }
 
+.deck-card.fraction {
+  font-size: 17px;
+}
+
 .deck-card.selected {
   background: var(--gold);
   border-color: var(--gold);
@@ -953,6 +962,10 @@ body {
 
 .finalize-deck button:hover {
   border-color: var(--teal);
+}
+
+.finalize-deck button.fraction {
+  font-size: 12px;
 }
 
 .finalize-deck button.chosen {

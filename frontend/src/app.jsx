@@ -98,14 +98,20 @@ const api = {
 // Helpers
 // ---------------------------------------------------------------------------
 
-const NUMERIC_CARDS = ['0', '1', '2', '3', '5', '8', '13', '21'];
+const NUMERIC_CARDS = ['0', '1/2', '1', '2', '3', '5', '8', '13', '21'];
+
+// "1/2" displays as a fraction but counts as 0.5 in calculations.
+function cardValue(card) {
+  if (card === '1/2') return 0.5;
+  return Number(card);
+}
 
 function computeStats(votes, participants) {
   const developerIds = participants.filter((p) => p.role === 'developer').map((p) => p.id);
   const values = developerIds
     .map((id) => votes[id])
     .filter((v) => v != null && v !== 'hidden' && NUMERIC_CARDS.includes(v))
-    .map(Number);
+    .map(cardValue);
 
   if (values.length === 0) return null;
 
@@ -121,7 +127,7 @@ function suggestEstimate(stats) {
   if (!stats) return null;
   // Round average up to the nearest card in the fibonacci-ish deck.
   for (const card of NUMERIC_CARDS) {
-    if (Number(card) >= stats.avg) return card;
+    if (cardValue(card) >= stats.avg) return card;
   }
   return NUMERIC_CARDS[NUMERIC_CARDS.length - 1];
 }
@@ -366,9 +372,10 @@ function PlayerSlot({ participant, vote, revealed, isMe, stats }) {
     cardClass = 'playing-card back';
   } else if (vote != null && revealed) {
     cardClass = 'playing-card face flipping';
+    if (vote === '1/2') cardClass += ' fraction';
     content = vote;
     if (stats && !stats.allSame && NUMERIC_CARDS.includes(vote)) {
-      const num = Number(vote);
+      const num = cardValue(vote);
       if (num === stats.min || num === stats.max) cardClass += ' outlier';
     }
   }
@@ -390,7 +397,7 @@ function VoteDeck({ deck, myVote, revealed, onCast }) {
       {deck.map((card) => (
         <button
           key={card}
-          className={`deck-card ${myVote === card ? 'selected' : ''}`}
+          className={`deck-card ${card === '1/2' ? 'fraction' : ''} ${myVote === card ? 'selected' : ''}`}
           disabled={revealed}
           onClick={() => onCast(card)}
         >
@@ -440,7 +447,7 @@ function FinalizePanel({ deck, stats, onFinalize }) {
         {deck.filter((c) => c !== '☕').map((card) => (
           <button
             key={card}
-            className={card === suggestion ? 'chosen' : ''}
+            className={`${card === '1/2' ? 'fraction' : ''} ${card === suggestion ? 'chosen' : ''}`}
             onClick={() => onFinalize(card)}
           >
             {card}
@@ -454,6 +461,31 @@ function FinalizePanel({ deck, stats, onFinalize }) {
 function TableArea({ state, me, onOpenVote, onCastVote, onReveal, onResetVote, onFinalize, onCloseVote }) {
   const vote = state.activeVote;
   const isPO = me.role === 'po';
+
+  // Track the developer's own card selection locally so it stays
+  // highlighted through reveal (the server only reports 'hidden' until
+  // then). Resets whenever the active story changes or voting closes.
+  const [myLocalVote, setMyLocalVote] = useState(null);
+  const lastStoryIdRef = useRef(null);
+
+  useEffect(() => {
+    const currentStoryId = vote?.storyId ?? null;
+    if (currentStoryId !== lastStoryIdRef.current) {
+      lastStoryIdRef.current = currentStoryId;
+      setMyLocalVote(null);
+      return;
+    }
+    // PO re-voted on the same story (revealed -> not revealed again,
+    // server-side votes were cleared) — clear local highlight too.
+    if (vote && !vote.revealed && vote.votes[me.id] == null) {
+      setMyLocalVote(null);
+    }
+  }, [vote?.storyId, vote?.revealed]);
+
+  const handleCastVote = async (card) => {
+    setMyLocalVote(card);
+    await onCastVote(card);
+  };
 
   if (!vote) {
     return (
@@ -471,7 +503,11 @@ function TableArea({ state, me, onOpenVote, onCastVote, onReveal, onResetVote, o
 
   const story = vote.story;
   const stats = vote.revealed ? computeStats(vote.votes, state.participants) : null;
-  const myVote = vote.votes[me.id];
+  const serverVote = vote.votes[me.id];
+  // Prefer the locally-tracked selection (works before reveal, when the
+  // server reports 'hidden'); fall back to the revealed server value
+  // (covers a page refresh after voting).
+  const myVote = myLocalVote ?? (vote.revealed ? serverVote : null);
   const allVoted = vote.totalDevelopers > 0 && vote.votedCount === vote.totalDevelopers;
   const progressPct = vote.totalDevelopers > 0 ? (vote.votedCount / vote.totalDevelopers) * 100 : 0;
 
@@ -525,7 +561,7 @@ function TableArea({ state, me, onOpenVote, onCastVote, onReveal, onResetVote, o
       {vote.revealed && <ResultsPanel stats={stats} />}
 
       {me.role === 'developer' && (
-        <VoteDeck deck={state.deck} myVote={myVote} revealed={vote.revealed} onCast={onCastVote} />
+        <VoteDeck deck={state.deck} myVote={myVote} revealed={vote.revealed} onCast={handleCastVote} />
       )}
 
       {isPO && (
@@ -541,7 +577,7 @@ function TableArea({ state, me, onOpenVote, onCastVote, onReveal, onResetVote, o
           {vote.revealed && (
             <React.Fragment>
               <button className="secondary" onClick={onResetVote}>Re-vote</button>
-              <button className="secondary" onClick={onCloseVote}>Agree &amp; close</button>
+              <button className="secondary" onClick={onCloseVote}>Close</button>
             </React.Fragment>
           )}
         </div>

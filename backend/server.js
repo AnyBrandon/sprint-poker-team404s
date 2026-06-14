@@ -16,7 +16,7 @@ const PORT = process.env.PORT || 3001;
 // Good enough for short-lived weekly ceremonies — no DB required.
 // ---------------------------------------------------------------------------
 
-const VOTE_DECK = ['0', '1', '2', '3', '5', '8', '13', '21', '?', '☕'];
+const VOTE_DECK = ['0', '1/2', '1', '2', '3', '5', '8', '13', '21', '?', '☕'];
 const PARTICIPANT_TIMEOUT_MS = 1000 * 60 * 30; // 30 min of inactivity -> drop
 
 // Valid team codes -> display name. Add more teams here as needed.
