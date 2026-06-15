@@ -63,6 +63,9 @@ const api = {
   removeStory: (id) =>
     fetch(`${API_BASE}/api/stories/${id}`, { method: 'DELETE', headers: apiHeaders() }).then(handleResponse),
 
+  removeAllStories: () =>
+    fetch(`${API_BASE}/api/stories`, { method: 'DELETE', headers: apiHeaders() }).then(handleResponse),
+
   openVote: (storyId) =>
     fetch(`${API_BASE}/api/vote/open`, {
       method: 'POST',
@@ -282,11 +285,13 @@ function Lobby({ onJoin, teamName }) {
 // Sidebar — story backlog (PO can add/remove, anyone can open voting)
 // ---------------------------------------------------------------------------
 
-function Sidebar({ state, me, onAddStory, onRemoveStory, onOpenVote }) {
+function Sidebar({ state, me, onAddStory, onRemoveStory, onRemoveAllStories, onOpenVote }) {
   const [title, setTitle] = useState('');
   const [busy, setBusy] = useState(false);
+  const [confirmingClearAll, setConfirmingClearAll] = useState(false);
   const isPO = me.role === 'po';
   const activeStoryId = state.activeVote?.storyId;
+  const votingInProgress = !!state.activeVote;
 
   const submit = async (e) => {
     e.preventDefault();
@@ -300,10 +305,42 @@ function Sidebar({ state, me, onAddStory, onRemoveStory, onOpenVote }) {
     }
   };
 
+  const confirmClearAll = async () => {
+    setConfirmingClearAll(false);
+    await onRemoveAllStories();
+  };
+
   return (
     <aside className="sidebar">
-      <h2>Backlog</h2>
-      <p className="sidebar-sub">{state.stories.length} stor{state.stories.length === 1 ? 'y' : 'ies'}</p>
+      <div className="sidebar-header">
+        <div>
+          <h2>Backlog</h2>
+          <p className="sidebar-sub">{state.stories.length} stor{state.stories.length === 1 ? 'y' : 'ies'}</p>
+        </div>
+        {isPO && state.stories.length > 0 && (
+          <button
+            className="close-all-btn"
+            onClick={() => setConfirmingClearAll(true)}
+            disabled={votingInProgress}
+            title={votingInProgress ? 'Cannot clear the backlog while voting is active' : 'Remove all stories'}
+          >
+            Close All
+          </button>
+        )}
+      </div>
+
+      {confirmingClearAll && (
+        <div className="modal-overlay" onClick={() => setConfirmingClearAll(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <p className="modal-title">Remove all user stories?</p>
+            <p className="modal-desc">This will clear the entire backlog for this team. This can't be undone.</p>
+            <div className="modal-actions">
+              <button className="modal-btn confirm" onClick={confirmClearAll}>Yes</button>
+              <button className="modal-btn cancel" onClick={() => setConfirmingClearAll(false)}>No</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {isPO && (
         <form className="add-story-form" onSubmit={submit}>
@@ -764,6 +801,7 @@ function App() {
             me={me}
             onAddStory={action(api.addStory)}
             onRemoveStory={action(api.removeStory)}
+            onRemoveAllStories={action(api.removeAllStories)}
             onOpenVote={action(api.openVote)}
           />
           <div className="table-area">

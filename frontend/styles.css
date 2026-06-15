@@ -361,6 +361,14 @@ body {
   overflow-y: auto;
 }
 
+.sidebar-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
 .sidebar h2 {
   font-family: var(--font-display);
   font-size: 17px;
@@ -374,7 +382,103 @@ body {
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--cream-dim);
-  margin: 0 0 18px;
+  margin: 0;
+}
+
+.close-all-btn {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-weight: 700;
+  padding: 7px 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(201, 100, 90, 0.4);
+  background: transparent;
+  color: var(--rose);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.close-all-btn:hover:not(:disabled) {
+  background: var(--rose);
+  color: var(--ink);
+}
+
+.close-all-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* Confirmation modal */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 18, 16, 0.65);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 50;
+  backdrop-filter: blur(2px);
+}
+
+.modal-card {
+  background: linear-gradient(160deg, var(--felt) 0%, var(--felt-darker) 100%);
+  border: 1px solid var(--line-strong);
+  border-radius: 16px;
+  padding: 28px 30px;
+  max-width: 360px;
+  width: 90%;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+
+.modal-title {
+  font-family: var(--font-display);
+  font-size: 19px;
+  font-weight: 600;
+  margin: 0 0 10px;
+}
+
+.modal-desc {
+  font-size: 13px;
+  color: var(--cream-dim);
+  line-height: 1.6;
+  margin: 0 0 22px;
+}
+
+.modal-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+}
+
+.modal-btn {
+  font-family: var(--font-body);
+  font-weight: 700;
+  font-size: 13px;
+  padding: 10px 26px;
+  border-radius: 9px;
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--cream);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.modal-btn.confirm {
+  background: var(--rose);
+  border-color: var(--rose);
+  color: var(--ink);
+}
+
+.modal-btn.confirm:hover {
+  background: #d97a6f;
+}
+
+.modal-btn.cancel:hover {
+  border-color: var(--cream-dim);
 }
 
 .add-story-form {

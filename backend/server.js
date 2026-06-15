@@ -265,6 +265,23 @@ app.delete('/api/stories/:id', (req, res) => {
   res.json(buildState(room));
 });
 
+// PO: remove all stories from the backlog (blocked while voting is active)
+app.delete('/api/stories', (req, res) => {
+  const room = requireRoom(req, res);
+  if (!room) return;
+
+  const po = requirePO(room, req, res);
+  if (!po) return;
+
+  if (room.activeVote) {
+    return res.status(400).json({ error: 'Cannot clear the backlog while voting is active.' });
+  }
+
+  room.stories = [];
+  bump(room);
+  res.json(buildState(room));
+});
+
 // PO: open voting on a story
 app.post('/api/vote/open', (req, res) => {
   const room = requireRoom(req, res);
