@@ -381,6 +381,6 @@ app.get(/^\/(?!api\/).*/, (req, res) => {
   res.sendFile(path.join(FRONTEND_DIR, 'index.html'));
 });
 
-app.listen(PORT, () => {
+app.listen(PORT, '0.0.0.0', () => {
   console.log(`Poker planning server listening on port ${PORT}`);
 });
